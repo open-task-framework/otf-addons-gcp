@@ -6,6 +6,7 @@ import re
 import opentaskpy.otflogging
 import requests
 from opentaskpy.remotehandlers.remotehandler import RemoteTransferHandler
+from tenacity import retry, stop_after_attempt, wait_exponential
 
 from .creds import get_access_token
 
@@ -30,8 +31,15 @@ class BucketTransfer(RemoteTransferHandler):
         super().__init__(spec)
 
         # Generating Access Token for Transfer
-        self.credentials = get_access_token(self.spec["protocol"])
+        try:
+            self.credentials = get_access_token(self.spec["protocol"])
+        except Exception as e:
+            self.logger.error(f"Failed to initialize credentials: {e}")
+            raise
 
+    @retry(
+        stop=stop_after_attempt(3), wait=wait_exponential(multiplier=1, min=2, max=60)  # type: ignore[misc]
+    )
     def validate_or_refresh_creds(self) -> None:
         """Ensure the credentials are valid, refresh if necessary."""
         self.credentials = get_access_token(self.spec["protocol"])
@@ -270,6 +278,23 @@ class BucketTransfer(RemoteTransferHandler):
         """Not implemented for this transfer type."""
         raise NotImplementedError
 
+    def process_list_response(self, response: dict, params: dict, items: list) -> bool:
+        """Process a successful list response and update pagination params.
+
+        Args:
+            response: The JSON response from the API
+            params: The request parameters dict (modified in-place for pagination)
+            items: The items list to extend with new results
+        Returns:
+            bool: True if there are more pages, False if this is the last page
+        """
+        if "items" in response:
+            items.extend(response["items"])
+        if "nextPageToken" in response:
+            params["pageToken"] = response["nextPageToken"]
+            return True  # More pages available
+        return False  # This is the last page
+
     def list_files(
         self, directory: str | None = None, file_pattern: str | None = None
     ) -> dict:
@@ -292,7 +317,7 @@ class BucketTransfer(RemoteTransferHandler):
             )
             headers = {"Authorization": f"Bearer {self.credentials}"}
             params = {"prefix": directory, "maxResults": MAX_OBJECTS_PER_QUERY}
-            items = []
+            items: list[dict] = []
 
             while True:
                 response = requests.get(
@@ -300,13 +325,27 @@ class BucketTransfer(RemoteTransferHandler):
                 )
                 if response.status_code == 200:
                     data = response.json()
-                    if "items" in data:
-                        items.extend(data["items"])
-
-                    if "nextPageToken" in data:
-                        # Set the nextPageToken for the next request
-                        params["pageToken"] = data["nextPageToken"]
+                    if not self.process_list_response(data, params, items):
+                        break
+                elif response.status_code == 401:
+                    self.logger.warning("Credentials expired, refreshing")
+                    self.validate_or_refresh_creds()
+                    # Retry the request with fresh credentials
+                    response = requests.get(
+                        base_url,
+                        headers={"Authorization": f"Bearer {self.credentials}"},
+                        params=params,
+                        timeout=1800,
+                    )
+                    if response.status_code == 200:
+                        data = response.json()
+                        if not self.process_list_response(data, params, items):
+                            break
                     else:
+                        self.logger.error(
+                            f"List files returned {response.status_code} after refresh"
+                        )
+                        self.logger.error(f"Remote files not found: {response}")
                         break
                 else:
                     self.logger.error(f"List files returned {response.status_code}")

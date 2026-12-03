@@ -26,7 +26,7 @@ def get_access_token(credentials_: dict) -> credentials:
         if (
             auth_creds.expiry is None
             or auth_creds.expired
-            or auth_creds.expiry > datetime.now() - timedelta(minutes=5)
+            or auth_creds.expiry < datetime.now() + timedelta(minutes=5)
         ):
             logger.info("Refreshing access token")
             auth_creds.refresh(Request())  # Refreshing access token
@@ -37,6 +37,9 @@ def get_access_token(credentials_: dict) -> credentials:
         logger.info("Successfully generated access token")
         return auth_creds.token  # Return the credentials (token).
 
+    except RemoteTransferError:
+        raise
     except Exception as e:
         logger.error("Error generating access token")
         logger.exception(e)
+        raise RemoteTransferError("Could not acquire token from GCP") from e
