@@ -30,7 +30,7 @@ class BucketTransfer(RemoteTransferHandler):
         )
         super().__init__(spec)
 
-        # Generating Access Token for Transfer (only once)
+        # Generating Access Token
         try:
             self.credentials = get_access_token(self.spec["protocol"])
         except Exception as e:
@@ -43,7 +43,7 @@ class BucketTransfer(RemoteTransferHandler):
     def validate_or_refresh_creds(self) -> None:
         """Ensure the credentials are still valid, refresh only if needed."""
         try:
-            # Quick validation of current credentials
+            # validate current credentials by making a HEAD request to the bucket's objects endpoint
             response = requests.head(
                 f"https://storage.googleapis.com/storage/v1/b/{self.spec['bucket']}/o",
                 headers={"Authorization": f"Bearer {self.credentials}"},
