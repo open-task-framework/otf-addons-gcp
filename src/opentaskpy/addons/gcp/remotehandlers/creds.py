@@ -30,16 +30,12 @@ def get_access_token(credentials_: dict) -> credentials:
         ):
             logger.info("Refreshing access token")
             auth_creds.refresh(Request())  # Refreshing access token
-
         if not auth_creds.token:  # Handle exception
-            logger.error("Error Retrieving credentials.")
+            logger.error("Error retrieving access token.")
             raise RemoteTransferError("Could not acquire token from GCP")
         logger.info("Successfully generated access token")
-        return auth_creds.token  # Return the credentials (token).
-
-    except RemoteTransferError:
-        raise
+        return auth_creds.token
     except Exception as e:
-        logger.error("Error generating access token")
+        logger.error("Unexpected error generating access token")
         logger.exception(e)
         raise RemoteTransferError("Could not acquire token from GCP") from e

@@ -37,8 +37,8 @@ class BucketTransfer(RemoteTransferHandler):
             self.logger.error(f"Failed to initialize credentials: {e}")
             raise
 
-    @retry(  # type: ignore[misc]
-        stop=stop_after_attempt(3), wait=wait_exponential(multiplier=1, min=2, max=60)
+    @retry(
+        stop=stop_after_attempt(3), wait=wait_exponential(multiplier=1, min=2, max=60)  # type: ignore[misc]
     )
     def validate_or_refresh_creds(self) -> None:
         """Ensure the credentials are valid, refresh if necessary."""
