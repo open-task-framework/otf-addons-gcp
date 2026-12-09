@@ -6,6 +6,7 @@ import re
 import opentaskpy.otflogging
 import requests
 from opentaskpy.remotehandlers.remotehandler import RemoteTransferHandler
+from tenacity import retry, stop_after_attempt, wait_exponential
 
 from .creds import get_access_token
 
@@ -29,12 +30,33 @@ class BucketTransfer(RemoteTransferHandler):
         )
         super().__init__(spec)
 
-        # Generating Access Token for Transfer
-        self.credentials = get_access_token(self.spec["protocol"])
+        # Generating Access Token
+        try:
+            self.credentials = get_access_token(self.spec["protocol"])
+        except Exception as e:
+            self.logger.error(f"Failed to initialize credentials: {e}")
+            raise
 
+    @retry(
+        stop=stop_after_attempt(3), wait=wait_exponential(multiplier=1, min=2, max=60)
+    )
     def validate_or_refresh_creds(self) -> None:
-        """Ensure the credentials are valid, refresh if necessary."""
-        self.credentials = get_access_token(self.spec["protocol"])
+        """Ensure the credentials are still valid, refresh only if needed."""
+        try:
+            # validate current credentials by making a HEAD request to the bucket's objects endpoint
+            response = requests.head(
+                f"https://storage.googleapis.com/storage/v1/b/{self.spec['bucket']}/o",
+                headers={"Authorization": f"Bearer {self.credentials}"},
+                timeout=10,
+            )
+            if response.status_code == 401:
+                self.logger.info("Token expired, refreshing credentials")
+                self.credentials = get_access_token(self.spec["protocol"])
+            elif not response.ok:
+                self.logger.warning(f"Token validation returned {response.status_code}")
+        except Exception as e:
+            self.logger.warning(f"Failed to validate credentials: {e}")
+            self.credentials = get_access_token(self.spec["protocol"])
 
     def supports_direct_transfer(self) -> bool:
         """Return False, as all files should go via the worker."""
@@ -54,7 +76,7 @@ class BucketTransfer(RemoteTransferHandler):
             or self.spec["postCopyAction"]["action"] == "rename"
         ):
             try:
-                self.validate_or_refresh_creds()  # refresh creds
+                self.validate_or_refresh_creds()
                 # Append a directory if one is defined
 
                 for file in files:
@@ -80,7 +102,7 @@ class BucketTransfer(RemoteTransferHandler):
                         headers={"Authorization": f"Bearer {self.credentials}"},
                         timeout=1800,
                     )
-                    ## Verify file has been copied successfully.
+                    # Verify file has been copied successfully.
                     if not check_copy.ok:
                         self.logger.info(
                             f"File {dest_file_encoded.replace('%2F','/')} failed to be created in bucket {self.spec['bucket']}"
@@ -93,7 +115,7 @@ class BucketTransfer(RemoteTransferHandler):
                         headers={"Authorization": f"Bearer {self.credentials}"},
                         timeout=1800,
                     )
-                    ## Verify file has been deleted successfully.
+                    # Verify file has been deleted successfully.
                     check_delete = requests.get(
                         f"https://storage.googleapis.com/storage/v1/b/{self.spec['bucket']}/o/{source_file_encoded}",
                         headers={"Authorization": f"Bearer {self.credentials}"},
@@ -142,7 +164,7 @@ class BucketTransfer(RemoteTransferHandler):
             int: 0 if successful, 1 if not.
         """
         try:
-            self.validate_or_refresh_creds()  # refresh creds
+            self.validate_or_refresh_creds()
             if file_list:
                 files = list(file_list.keys())
             else:
@@ -217,7 +239,7 @@ class BucketTransfer(RemoteTransferHandler):
         result = 0
         self.logger.info("Downloading file from GCP.")
         try:
-            self.validate_or_refresh_creds()  # refresh creds
+            self.validate_or_refresh_creds()
             for file in files:
                 self.logger.info(file)
                 file = file.replace(
@@ -270,6 +292,23 @@ class BucketTransfer(RemoteTransferHandler):
         """Not implemented for this transfer type."""
         raise NotImplementedError
 
+    def process_list_response(self, response: dict, params: dict, items: list) -> bool:
+        """Process a successful list response and update pagination params.
+
+        Args:
+            response: The JSON response from the API
+            params: The request parameters dict (modified in-place for pagination)
+            items: The items list to extend with new results
+        Returns:
+            bool: True if there are more pages, False if this is the last page
+        """
+        if "items" in response:
+            items.extend(response["items"])
+        if "nextPageToken" in response:
+            params["pageToken"] = response["nextPageToken"]
+            return True  # More pages available
+        return False  # This is the last page
+
     def list_files(
         self, directory: str | None = None, file_pattern: str | None = None
     ) -> dict:
@@ -282,9 +321,8 @@ class BucketTransfer(RemoteTransferHandler):
         Returns:
             dict: A dict of filenames if successful, an empty list if not.
         """
-        self.logger.info("Listing Files in Bucket.")
         try:
-            self.validate_or_refresh_creds()  # refresh creds
+            self.validate_or_refresh_creds()
             directory = directory or self.spec.get("directory", "")
 
             base_url = (
@@ -292,7 +330,7 @@ class BucketTransfer(RemoteTransferHandler):
             )
             headers = {"Authorization": f"Bearer {self.credentials}"}
             params = {"prefix": directory, "maxResults": MAX_OBJECTS_PER_QUERY}
-            items = []
+            items: list[dict] = []
 
             while True:
                 response = requests.get(
@@ -300,13 +338,27 @@ class BucketTransfer(RemoteTransferHandler):
                 )
                 if response.status_code == 200:
                     data = response.json()
-                    if "items" in data:
-                        items.extend(data["items"])
-
-                    if "nextPageToken" in data:
-                        # Set the nextPageToken for the next request
-                        params["pageToken"] = data["nextPageToken"]
+                    if not self.process_list_response(data, params, items):
+                        break
+                elif response.status_code == 401:
+                    self.logger.info("Credentials expired, refreshing")
+                    self.validate_or_refresh_creds()
+                    # Retry the request with fresh credentials
+                    response = requests.get(
+                        base_url,
+                        headers={"Authorization": f"Bearer {self.credentials}"},
+                        params=params,
+                        timeout=1800,
+                    )
+                    if response.status_code == 200:
+                        data = response.json()
+                        if not self.process_list_response(data, params, items):
+                            break
                     else:
+                        self.logger.error(
+                            f"List files returned {response.status_code} after refresh"
+                        )
+                        self.logger.error(f"Remote files not found: {response}")
                         break
                 else:
                     self.logger.error(f"List files returned {response.status_code}")
