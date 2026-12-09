@@ -1,5 +1,11 @@
 # Changelog
 
+## v26.49.0
+
+- Add a retry for fetching the credentials with exponential back off
+- Refactor code to not fetch a new token every time
+- Change the logic of checking if the token is still valid.
+
 ## v24.37.0
 
 - list_files return type (dict)
