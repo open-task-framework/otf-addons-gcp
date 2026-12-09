@@ -12,10 +12,7 @@
       "INSTALL_NODE": "false"
     }
   },
-  "features": {
-    // "ghcr.io/devcontainers/features/docker-in-docker:2": {}
-    "ghcr.io/devcontainers/features/docker-outside-of-docker:1": {}
-  },
+  "features": {},
   // Use 'forwardPorts' to make a list of ports inside the container available locally.
   // "forwardPorts": [],
   // Use 'postCreateCommand' to run commands after the container is created.

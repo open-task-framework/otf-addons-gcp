@@ -5,7 +5,10 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "otf-addons-gcp"
 version = "v24.37.0"
-authors = [{ name = "Aldo Troiano", email = "a.troiano@reply.com" }]
+authors = [
+    { name = "Adam McDonagh", email = "adam@elitemonkey.net" },
+    { name = "Aldo Troiano", email = "a.troiano@reply.com" },
+]
 license = { text = "GPLv3" }
 classifiers = [
     "Programming Language :: Python :: 3",
